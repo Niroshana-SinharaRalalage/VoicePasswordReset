@@ -15,6 +15,11 @@ public static class RecoveryStateTransitions
                     RecoveryState.Escalated
                 ],
 
+                [RecoveryState.VerificationExhausted] =
+                [
+                    RecoveryState.Escalated
+                ],
+
                 [RecoveryState.VerificationSucceeded] =
                 [
                     RecoveryState.ResetLinkIssued,

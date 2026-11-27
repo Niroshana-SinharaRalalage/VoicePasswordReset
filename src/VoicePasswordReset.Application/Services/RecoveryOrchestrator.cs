@@ -6,6 +6,9 @@ namespace VoicePasswordReset.Application.Services;
 
 public class RecoveryOrchestrator
 {
+    private static readonly object SessionLocksSync = new();
+    private static readonly Dictionary<Guid, SessionLockEntry> SessionLocks = new();
+
     private readonly IRecoverySessionStore _sessionStore;
     private readonly IIdentityVerificationService _identityService;
     private readonly IPasswordResetService _passwordResetService;
@@ -41,10 +44,47 @@ public class RecoveryOrchestrator
             session,
             cancellationToken);
 
-        await _identityService.SendVerificationCodeAsync(
-            accountId,
-            session.Id,
-            cancellationToken);
+        try
+        {
+            await _identityService.SendVerificationCodeAsync(
+                accountId,
+                session.Id,
+                cancellationToken);
+        }
+        catch (Exception deliveryException)
+        {
+            try
+            {
+                if (!session.TryTransitionTo(RecoveryState.Cancelled))
+                {
+                    throw new InvalidOperationException(
+                        "Could not cancel the recovery session after code delivery failed.");
+                }
+
+                await _sessionStore.UpdateAsync(
+                    session,
+                    CancellationToken.None);
+            }
+            catch (Exception cleanupException)
+            {
+                throw new VerificationCodeDeliveryException(
+                    session.Id,
+                    new AggregateException(
+                        "Verification-code delivery and session cancellation both failed.",
+                        deliveryException,
+                        cleanupException));
+            }
+
+            if (deliveryException is OperationCanceledException &&
+                cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            throw new VerificationCodeDeliveryException(
+                session.Id,
+                deliveryException);
+        }
 
         return session.Id;
     }
@@ -54,6 +94,10 @@ public class RecoveryOrchestrator
         string code,
         CancellationToken cancellationToken = default)
     {
+        using var sessionLock = await AcquireSessionLockAsync(
+            sessionId,
+            cancellationToken);
+
         var session = await _sessionStore.GetAsync(
             sessionId,
             cancellationToken);
@@ -110,6 +154,10 @@ public class RecoveryOrchestrator
     {
         if (operationId == Guid.Empty)
             return false;
+
+        using var sessionLock = await AcquireSessionLockAsync(
+            sessionId,
+            cancellationToken);
 
         var session = await _sessionStore.GetAsync(
             sessionId,
@@ -206,6 +254,10 @@ public class RecoveryOrchestrator
         string reason,
         CancellationToken cancellationToken = default)
     {
+        using var sessionLock = await AcquireSessionLockAsync(
+            sessionId,
+            cancellationToken);
+
         var session = await _sessionStore.GetAsync(
             sessionId,
             cancellationToken);
@@ -221,6 +273,15 @@ public class RecoveryOrchestrator
             return null;
         }
 
+        var alreadyEscalated = session.State == RecoveryState.Escalated;
+        if (!alreadyEscalated &&
+            !RecoveryStateTransitions.CanTransition(
+                session.State,
+                RecoveryState.Escalated))
+        {
+            return null;
+        }
+
         var ticket = await _ticketService.CreateOrUpdateAsync(
             session.Id,
             session.AccountId,
@@ -228,6 +289,11 @@ public class RecoveryOrchestrator
             null,
             reason,
             cancellationToken);
+
+        if (alreadyEscalated)
+        {
+            return ticket;
+        }
 
         if (!session.TryTransitionTo(RecoveryState.Escalated))
         {
@@ -241,15 +307,22 @@ public class RecoveryOrchestrator
     }
 
     
-    private async Task<TicketResult?> RecordSuccessfulResetAsync(
+    private async Task<TicketResult> RecordSuccessfulResetAsync(
         ResetCompletionResult result,
         CancellationToken cancellationToken)
     {
         if (result.RecoverySessionId is not Guid sessionId ||
-            result.ReceiptId is not Guid receiptId)
+            sessionId == Guid.Empty ||
+            result.ReceiptId is not Guid receiptId ||
+            receiptId == Guid.Empty)
         {
-            return null;
+            throw new InvalidOperationException(
+                "A successful password reset must include a recovery session ID and receipt.");
         }
+
+        using var sessionLock = await AcquireSessionLockAsync(
+            sessionId,
+            cancellationToken);
 
         var session = await _sessionStore.GetAsync(
             sessionId,
@@ -257,7 +330,8 @@ public class RecoveryOrchestrator
 
         if (session is null)
         {
-            return null;
+            throw new InvalidOperationException(
+                "The recovery session for the successful password reset was not found.");
         }
 
         // Step 1: Move ResetLinkIssued to PasswordResetPending.
@@ -306,6 +380,17 @@ public class RecoveryOrchestrator
             null,
             cancellationToken);
 
+        if (ticket is null ||
+            ticket.TicketId == Guid.Empty ||
+            !string.Equals(
+                ticket.Status,
+                "Completed",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The ticket service did not confirm completion.");
+        }
+
         // Step 4: Complete the ticket workflow.
         if (session.State == RecoveryState.PasswordResetCompleted)
         {
@@ -344,4 +429,99 @@ public class RecoveryOrchestrator
 
         return result;
     }
+
+    private static async Task<IDisposable> AcquireSessionLockAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken)
+    {
+        SessionLockEntry entry;
+
+        lock (SessionLocksSync)
+        {
+            if (!SessionLocks.TryGetValue(sessionId, out entry!))
+            {
+                entry = new SessionLockEntry();
+                SessionLocks.Add(sessionId, entry);
+            }
+
+            entry.ReferenceCount++;
+        }
+
+        try
+        {
+            await entry.Semaphore.WaitAsync(cancellationToken);
+        }
+        catch
+        {
+            ReleaseSessionLockReference(sessionId, entry);
+            throw;
+        }
+
+        return new SessionLockLease(sessionId, entry);
+    }
+
+    private static void ReleaseSessionLock(
+        Guid sessionId,
+        SessionLockEntry entry)
+    {
+        entry.Semaphore.Release();
+        ReleaseSessionLockReference(sessionId, entry);
+    }
+
+    private static void ReleaseSessionLockReference(
+        Guid sessionId,
+        SessionLockEntry entry)
+    {
+        var disposeSemaphore = false;
+
+        lock (SessionLocksSync)
+        {
+            entry.ReferenceCount--;
+
+            if (entry.ReferenceCount == 0 &&
+                SessionLocks.TryGetValue(sessionId, out var current) &&
+                ReferenceEquals(current, entry))
+            {
+                SessionLocks.Remove(sessionId);
+                disposeSemaphore = true;
+            }
+        }
+
+        if (disposeSemaphore)
+        {
+            entry.Semaphore.Dispose();
+        }
+    }
+
+    private sealed class SessionLockEntry
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+
+        // Includes the holder and all callers waiting to enter.
+        public int ReferenceCount { get; set; }
+    }
+
+    private sealed class SessionLockLease(
+        Guid sessionId,
+        SessionLockEntry entry) : IDisposable
+    {
+        private SessionLockEntry? _entry = entry;
+
+        public void Dispose()
+        {
+            var heldEntry = Interlocked.Exchange(ref _entry, null);
+            if (heldEntry is not null)
+            {
+                ReleaseSessionLock(sessionId, heldEntry);
+            }
+        }
+    }
 }   
+
+public sealed class VerificationCodeDeliveryException(
+    Guid sessionId,
+    Exception innerException)
+    : Exception("Verification-code delivery failed.", innerException)
+{
+    public Guid SessionId { get; } = sessionId;
+}

@@ -10,10 +10,14 @@ namespace VoicePasswordReset.Api.Controllers;
 public class RecoveryController : ControllerBase
 {
     private readonly RecoveryOrchestrator _orchestrator;
+    private readonly ILogger<RecoveryController> _logger;
 
-    public RecoveryController(RecoveryOrchestrator orchestrator)
+    public RecoveryController(
+        RecoveryOrchestrator orchestrator,
+        ILogger<RecoveryController> logger)
     {
         _orchestrator = orchestrator;
+        _logger = logger;
     }
 
     [HttpPost("start")]
@@ -26,9 +30,27 @@ public class RecoveryController : ControllerBase
             return BadRequest("Account ID is required.");
         }
 
-        var sessionId = await _orchestrator.StartRecoveryAsync(
-            request.AccountId,
-            cancellationToken);
+        Guid sessionId;
+        try
+        {
+            sessionId = await _orchestrator.StartRecoveryAsync(
+                request.AccountId,
+                cancellationToken);
+        }
+        catch (VerificationCodeDeliveryException exception)
+        {
+            _logger.LogError(
+                "Recovery event {EventId} occurred for session {SessionId}.",
+                "RECOVERY_VERIFICATION_DELIVERY_FAILED",
+                exception.SessionId);
+
+            return StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new
+                {
+                    Message = "Unable to start recovery. If the account is eligible, follow the registered recovery channel."
+                });
+        }
 
         return Accepted(new
         {
