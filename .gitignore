@@ -1,0 +1,37 @@
+﻿# .NET build output
+**/bin/
+**/obj/
+**/out/
+**/publish/
+**/TestResults/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# User-specific settings
+**/appsettings.Development.json
+**/appsettings.*.local.json
+secrets.json
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+
+# IDE
+.idea/
+.vscode/
+
+# Temporary files
+*.log
+*.tmp
+
+# Local assessment artifacts
+deployed-openapi.json
+*.zip

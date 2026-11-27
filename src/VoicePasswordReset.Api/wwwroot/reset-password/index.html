@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Reset Your Password</title>
+</head>
+<body>
+    <main>
+        <h1>Reset Your Password</h1>
+
+        <p>Enter your new password below.</p>
+
+        <form id="resetForm">
+            <div>
+                <label for="newPassword">New password</label>
+                <input
+                    type="password"
+                    id="newPassword"
+                    autocomplete="new-password"
+                    required>
+            </div>
+
+            <div>
+                <label for="confirmPassword">Confirm password</label>
+                <input
+                    type="password"
+                    id="confirmPassword"
+                    autocomplete="new-password"
+                    required>
+            </div>
+
+            <button type="submit">Reset Password</button>
+            <button
+                type="button"
+                id="checkStatusButton"
+                hidden>
+                Check Reset Status
+            </button>
+        </form>
+
+        <p id="message" role="status" aria-live="polite"></p>
+    </main>
+
+    <script src="/reset-password/reset.js"></script>
+</body>
+</html>
