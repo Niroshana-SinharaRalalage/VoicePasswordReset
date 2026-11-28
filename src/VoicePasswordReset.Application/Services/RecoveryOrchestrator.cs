@@ -516,7 +516,7 @@ public class RecoveryOrchestrator
             }
         }
     }
-}   
+}
 
 public sealed class VerificationCodeDeliveryException(
     Guid sessionId,
