@@ -12,12 +12,15 @@ public class MockPasswordResetService :
     IMockResetLinkInbox
 {
     private readonly ConcurrentDictionary<Guid, ResetLinkRecord> _links = new();
-    private readonly ConcurrentDictionary<Guid, object> _sessionLocks = new();
     private static readonly byte[] IdempotencyFingerprintKey = RandomNumberGenerator.GetBytes(32);
     private readonly string _baseUrl;
+    private readonly TimeProvider _timeProvider;
 
-    public MockPasswordResetService(IConfiguration configuration)
+    public MockPasswordResetService(
+        IConfiguration configuration,
+        TimeProvider? timeProvider = null)
     {
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _baseUrl = configuration["MockReset:BaseUrl"] ?? "https://localhost:7001/reset-password";
         //_baseUrl = configuration["MockReset:BaseUrl"] ?? "/reset-password";
     }
@@ -37,47 +40,38 @@ public class MockPasswordResetService :
                 nameof(operationId));
         }
 
-        // Serialize concurrent requests for the same recovery session.
-        var sessionLock = _sessionLocks.GetOrAdd(
-            recoverySessionId,
-            _ => new object());
+        var tokenBytes = RandomNumberGenerator.GetBytes(32);
 
-        lock (sessionLock)
+        var token = Convert.ToBase64String(tokenBytes)
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
+
+        var now = _timeProvider.GetUtcNow();
+
+        var candidate = new ResetLinkRecord
         {
-            // A previous request may already have issued the link.
-            if (_links.TryGetValue(recoverySessionId, out var existing))
-            {
-                if (existing.OperationId != operationId)
-                {
-                    throw new InvalidOperationException(
-                        "A different reset-link operation already exists for this recovery session.");
-                }
+            AccountId = accountId,
+            RecoverySessionId = recoverySessionId,
+            OperationId = operationId,
+            TokenHash = HashToken(token),
+            ResetUrl = $"{_baseUrl}#token={Uri.EscapeDataString(token)}",
+            SentAtUtc = now,
+            ExpiresAtUtc = now.AddMinutes(10)
+        };
 
-                // Same operation ID: return the original result.
-                return Task.CompletedTask;
-            }
+        // GetOrAdd publishes one record; unused candidates have no external side effects.
+        var selected = _links.GetOrAdd(recoverySessionId, candidate);
+        if (selected.OperationId != operationId)
+        {
+            throw new InvalidOperationException(
+                "A different reset-link operation already exists for this recovery session.");
+        }
 
-            var tokenBytes = RandomNumberGenerator.GetBytes(32);
-
-            var token = Convert.ToBase64String(tokenBytes)
-                .TrimEnd('=')
-                .Replace('+', '-')
-                .Replace('/', '_');
-
-            var now = DateTimeOffset.UtcNow;
-
-            var record = new ResetLinkRecord
-            {
-                AccountId = accountId,
-                RecoverySessionId = recoverySessionId,
-                OperationId = operationId,
-                TokenHash = HashToken(token),
-                ResetUrl = $"{_baseUrl}#token={Uri.EscapeDataString(token)}",
-                SentAtUtc = now,
-                ExpiresAtUtc = now.AddMinutes(10)
-            };
-
-            _links[recoverySessionId] = record;
+        if (!string.Equals(selected.AccountId, accountId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "A different account is already bound to this recovery session.");
         }
 
         return Task.CompletedTask;
@@ -167,7 +161,7 @@ public class MockPasswordResetService :
                         ResetCompletionStatus.TokenUsed));
             }
 
-            if (DateTimeOffset.UtcNow >= record.ExpiresAtUtc)
+            if (_timeProvider.GetUtcNow() >= record.ExpiresAtUtc)
             {
                 return Task.FromResult(
                     new ResetCompletionResult(
