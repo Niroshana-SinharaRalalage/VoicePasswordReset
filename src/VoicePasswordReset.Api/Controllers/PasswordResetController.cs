@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using VoicePasswordReset.Application.Models;
 using VoicePasswordReset.Application.Services;
+using VoicePasswordReset.Api.OpenApi;
 
 namespace VoicePasswordReset.Api.Controllers;
 
@@ -20,6 +21,9 @@ public class PasswordResetController : ControllerBase
     }
 
     [HttpPost("complete")]
+    [ProducesResponseType(typeof(PasswordResetCompletedResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(PasswordResetErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(PasswordResetErrorResponse), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Complete(
         [FromBody] CompletePasswordResetRequest request,
         CancellationToken cancellationToken)
@@ -92,6 +96,10 @@ public class PasswordResetController : ControllerBase
     }
 
     [HttpGet("operations/{operationId:guid}")]
+    [ProducesResponseType(typeof(PasswordResetErrorResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ResetConfirmedResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ResetOperationNotFoundResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ResetIdempotencyConflictResponse), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> GetOperationStatus(
         Guid operationId,
         CancellationToken cancellationToken)

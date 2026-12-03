@@ -260,6 +260,23 @@ public class MockPasswordResetService :
         }
     }
 
+    public Task<bool> IsResetCompletedForSessionAsync(
+        Guid recoverySessionId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!_links.TryGetValue(recoverySessionId, out var record))
+        {
+            return Task.FromResult(false);
+        }
+
+        lock (record)
+        {
+            return Task.FromResult(record.Completed);
+        }
+    }
+
     private static string CreatePasswordFingerprint(string password)
     {
         var fingerprint = HMACSHA256.HashData(

@@ -34,4 +34,5 @@ secrets.json
 
 # Local assessment artifacts
 deployed-openapi.json
+acs-browser-identity.local.json
 *.zip

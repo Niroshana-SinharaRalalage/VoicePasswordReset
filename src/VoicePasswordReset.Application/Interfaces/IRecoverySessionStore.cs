@@ -12,6 +12,10 @@ public interface IRecoverySessionStore
         Guid sessionId,
         CancellationToken cancellationToken = default);
 
+    Task<RecoverySession?> GetLatestActiveByAccountIdAsync(
+        string accountId,
+        CancellationToken cancellationToken = default);
+
     Task UpdateAsync(
         RecoverySession session,
         CancellationToken cancellationToken = default);

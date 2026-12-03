@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using VoicePasswordReset.Application.Interfaces;
+using VoicePasswordReset.Application.Models;
 
 namespace VoicePasswordReset.Infrastructure.MockIdentity;
 
@@ -11,13 +12,28 @@ public class MockIdentityVerificationService :
     IMockInboxService
 {
     private readonly ILogger<MockIdentityVerificationService> _logger;
+    private readonly IRecoverySessionStore _sessionStore;
+    private readonly TimeProvider _timeProvider;
 
     private readonly ConcurrentDictionary<Guid, VerificationRecord> _records = new();
 
     public MockIdentityVerificationService(
-        ILogger<MockIdentityVerificationService> logger)
+        ILogger<MockIdentityVerificationService> logger,
+        IRecoverySessionStore sessionStore,
+        TimeProvider? timeProvider = null)
     {
         _logger = logger;
+        _sessionStore = sessionStore;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    public async Task<Guid?> GetLatestActiveSessionIdAsync(
+        string accountId,
+        CancellationToken cancellationToken = default)
+    {
+        var session = await _sessionStore.GetLatestActiveByAccountIdAsync(
+            accountId, cancellationToken);
+        return session?.Id;
     }
 
     public Task SendVerificationCodeAsync(
@@ -31,13 +47,13 @@ public class MockIdentityVerificationService :
             .GetInt32(0, 1_000_000)
             .ToString("D6");
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _timeProvider.GetUtcNow();
 
         var record = new VerificationRecord
         {
             AccountId = accountId,
             CodeHash = HashCode(code),
-            ExpiresAtUtc = now.AddSeconds(120),
+            ExpiresAtUtc = now.Add(RecoverySession.VerificationWindow),
             SentAtUtc = now
         };
 
@@ -93,7 +109,7 @@ public class MockIdentityVerificationService :
             // Expiry must be checked before returning an existing
             // verification success. A verified session without a reset
             // link must not remain usable after its deadline.
-            if (DateTimeOffset.UtcNow >= record.ExpiresAtUtc)
+            if (_timeProvider.GetUtcNow() >= record.ExpiresAtUtc)
             {
                 return Task.FromResult(VerificationResult.Expired);
             }

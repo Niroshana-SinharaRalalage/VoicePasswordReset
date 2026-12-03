@@ -185,6 +185,25 @@ public class MockPasswordResetServiceTests
     }
 
     [Fact]
+    public async Task SessionStatus_ReportsAuthoritativeCompletionBeforeWorkflowRecording()
+    {
+        var fixture = await CreateFixtureAsync();
+        var store = await CreateResetLinkIssuedSessionStoreAsync(
+            fixture.SessionId, DateTimeOffset.UtcNow);
+        var orchestrator = new RecoveryOrchestrator(
+            store, new UnusedIdentityVerificationService(), fixture.Service,
+            new MockTicketService());
+
+        Assert.False(await orchestrator.IsPasswordResetCompletedAsync(fixture.SessionId));
+        await fixture.Service.CompleteResetAsync(
+            fixture.Token, ValidPassword, fixture.OperationId);
+
+        Assert.True(await orchestrator.IsPasswordResetCompletedAsync(fixture.SessionId));
+        Assert.Equal(RecoveryState.ResetLinkIssued, (await store.GetAsync(fixture.SessionId))!.State);
+        Assert.Null(await orchestrator.IsPasswordResetCompletedAsync(Guid.NewGuid()));
+    }
+
+    [Fact]
     public async Task CompleteResetAsync_ExpiredTokenWithNewOperation_ReturnsInvalidOrExpired()
     {
         var fixture = await CreateFixtureAsync();
@@ -539,6 +558,13 @@ public class MockPasswordResetServiceTests
                 token,
                 operationId,
                 cancellationToken);
+        }
+
+        public Task<bool> IsResetCompletedForSessionAsync(
+            Guid recoverySessionId,
+            CancellationToken cancellationToken = default)
+        {
+            return inner.IsResetCompletedForSessionAsync(recoverySessionId, cancellationToken);
         }
     }
 

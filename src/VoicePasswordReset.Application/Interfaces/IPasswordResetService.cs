@@ -21,4 +21,7 @@ public interface IPasswordResetService
         Guid operationId,
         CancellationToken cancellationToken = default);
 
+    Task<bool> IsResetCompletedForSessionAsync(
+        Guid recoverySessionId,
+        CancellationToken cancellationToken = default);
 }

@@ -4,6 +4,8 @@ namespace VoicePasswordReset.Application.Models;
 
 public class RecoverySession
 {
+    public static readonly TimeSpan VerificationWindow = TimeSpan.FromSeconds(240);
+
     public Guid Id { get; init; }
 
     public string AccountId { get; init; } = string.Empty;

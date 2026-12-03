@@ -37,7 +37,7 @@ public class RecoveryOrchestrator
             Id = Guid.NewGuid(),
             AccountId = accountId,            
             CreatedAtUtc = now,
-            ExpiresAtUtc = now.AddSeconds(120)
+            ExpiresAtUtc = now.Add(RecoverySession.VerificationWindow)
         };
 
         await _sessionStore.CreateAsync(
@@ -167,7 +167,7 @@ public class RecoveryOrchestrator
             return false;
 
         // A verified session must request its reset link
-        // within the original 120-second verification window.
+        // within the original verification window.
         if (session.State == RecoveryState.VerificationSucceeded &&
             session.IsExpired)
         {
@@ -247,6 +247,21 @@ public class RecoveryOrchestrator
         }
 
         return result;
+    }
+
+    public async Task<bool?> IsPasswordResetCompletedAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var session = await _sessionStore.GetAsync(sessionId, cancellationToken);
+        if (session is null)
+        {
+            return null;
+        }
+
+        return await _passwordResetService.IsResetCompletedForSessionAsync(
+            sessionId,
+            cancellationToken);
     }
 
     public async Task<TicketResult?> EscalateAsync(
